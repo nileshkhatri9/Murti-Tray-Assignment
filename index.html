@@ -153,33 +153,61 @@ function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows) {
   const rename = { 'Updated Table Group': 'Table', 'Tray Assignment': 'Tray' };
   const cols = [...headers, 'Table Group', 'Updated Table Group', 'Tray Assignment']
     .filter(k => !skip.includes(k)).map(k => ({ key: k, title: rename[k] || k, width: (rename[k] || k).length }));
-  const data = rows.map((r, i) => {
-    const a = res.assign[i] || ['', '', ''];
-    return { row: { ...r, 'Table Group': a[0], 'Updated Table Group': a[1] || '', 'Tray Assignment': a[2] }, i, group: a[1] || '', tray: a[2] };
+  const groups = new Map();
+  rows.forEach((r, i) => {
+    const a = res.assign[i];
+    if (!a || !a[1]) return;
+    if (!groups.has(a[1])) groups.set(a[1], []);
+    groups.get(a[1]).push({ row: { ...r, 'Table Group': a[0], 'Updated Table Group': a[1], 'Tray Assignment': a[2] }, i, tray: a[2] });
   });
-  data.sort((x, y) => natCmp(x.group, y.group) || (x.tray < y.tray ? -1 : x.tray > y.tray ? 1 : 0));
-  cols.forEach((c, n) => Object.assign(ws.getCell(1, n + 1), { value: c.title, fill: solid('4A90E2'),
-    font: { bold: true, color: { argb: 'FFFFFFFF' }, size: 11, name: 'Calibri' }, alignment: middle, border: box('thin') }));
-  let line = 2, serial = 1, group = null, shade = new Map();
-  for (const d of data) {
-    if (!d.group) continue;
-    if (d.group !== group) { if (group !== null) line += blankRows; group = d.group; shade = new Map(); }
-    if (d.tray && !shade.has(d.tray)) shade.set(d.tray, shade.size % 2 ? 'C0C0C0' : 'FFFFFF');
-    const fill = solid(shade.get(d.tray) || 'FFFFFF');
-    const size = parseSize(d.row['Size']);
-    cols.forEach((c, n) => {
-      const value = c.key === 'Sr No' ? serial : (d.row[c.key] ?? '');
-      let style = { fill, font: {}, border: box('thin') };
-      if (c.title === 'Token No' && res.ahead.has(d.i)) style = { fill: solid('000000'), font: { bold: true, color: { argb: 'FFFFFFFF' } }, border: box('thin') };
-      else if (c.title === 'Size' && size !== null && size >= threshold) style = { fill, font: { bold: true, italic: true }, border: box('thick') };
-      else if (c.title === 'Tray') style.font = { bold: true };
-      style.font = { name: 'Calibri', size: 11, ...style.font };
-      Object.assign(ws.getCell(line, n + 1), { value: value === '' ? null : value, alignment: middle }, style);
-      if (value) c.width = Math.max(c.width, String(value).length);
+  const names = [...groups.keys()].sort(natCmp);
+  // Table groups are blocks, two across (1 2 / 3 4), four to a printed page
+  const across = 2, perPage = 2, rowHeight = 15, blockWidth = cols.length + 1;
+  let serial = 1, top = 1, tallest = 0, pageStart = 1, maxPage = 1, used = 0;
+  names.forEach((name, g) => {
+    const data = groups.get(name).sort((x, y) => x.tray < y.tray ? -1 : x.tray > y.tray ? 1 : 0);
+    const blockRow = Math.floor(g / across), blockCol = g % across, offset = blockCol * blockWidth;
+    cols.forEach((c, n) => Object.assign(ws.getCell(top, offset + n + 1), { value: c.title, fill: solid('4A90E2'),
+      font: { bold: true, color: { argb: 'FFFFFFFF' }, size: 11, name: 'Calibri' }, alignment: middle, border: box('thin') }));
+    const shade = new Map();
+    data.forEach((d, k) => {
+      if (d.tray && !shade.has(d.tray)) shade.set(d.tray, shade.size % 2 ? 'C0C0C0' : 'FFFFFF');
+      const fill = solid(shade.get(d.tray) || 'FFFFFF');
+      const size = parseSize(d.row['Size']);
+      cols.forEach((c, n) => {
+        const value = c.key === 'Sr No' ? serial : (d.row[c.key] ?? '');
+        let style = { fill, font: {}, border: box('thin') };
+        if (c.title === 'Token No' && res.ahead.has(d.i)) style = { fill: solid('000000'), font: { bold: true, color: { argb: 'FFFFFFFF' } }, border: box('thin') };
+        else if (c.title === 'Size' && size !== null && size >= threshold) style = { fill, font: { bold: true, italic: true }, border: box('thick') };
+        else if (c.title === 'Tray') style.font = { bold: true };
+        style.font = { name: 'Calibri', size: 11, ...style.font };
+        Object.assign(ws.getCell(top + 1 + k, offset + n + 1), { value: value === '' ? null : value, alignment: middle }, style);
+        if (value) c.width = Math.max(c.width, String(value).length);
+      });
+      serial++;
     });
-    line++; serial++;
-  }
-  cols.forEach((c, n) => { ws.getColumn(n + 1).width = Math.min(c.width + 2, 50); });
+    tallest = Math.max(tallest, data.length + 1);
+    const last = g === names.length - 1;
+    if (blockCol === across - 1 || last) {
+      const bottom = top + tallest - 1;
+      used = bottom;
+      if (last || (blockRow + 1) % perPage === 0) {
+        maxPage = Math.max(maxPage, bottom - pageStart + 1);
+        if (!last) { ws.getRow(bottom).addPageBreak(); pageStart = top = bottom + 1; }
+      } else top = bottom + 1 + blankRows;
+      tallest = 0;
+    }
+  });
+  let total = 3;
+  for (let b = 0; b < across; b++) cols.forEach((c, n) => {
+    const w = Math.min(c.width + 2, 50);
+    ws.getColumn(b * blockWidth + n + 1).width = w; total += w;
+  });
+  ws.getColumn(cols.length + 1).width = 3;
+  for (let r = 1; r <= used; r++) ws.getRow(r).height = rowHeight;
+  const scale = Math.max(10, Math.min(100, Math.floor(Math.min(800 / (maxPage * rowHeight), 555 / (total * 5.25 + 3.75 * blockWidth * across)) * 100)));
+  Object.assign(ws.pageSetup, { paperSize: 9, orientation: 'portrait', scale, fitToPage: false, horizontalCentered: true,
+    margins: { left: 0.25, right: 0.25, top: 0.25, bottom: 0.25, header: 0, footer: 0 } });
   return wb;
 }
 
