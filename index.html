@@ -22,12 +22,17 @@ label{font-size:13px;color:var(--mute)}select{margin-top:3px;padding:6px;min-wid
 <p>Same assignment rules as your Python app. Your file is read in this browser only.</p>
 <div class="box row">
   <label>File (CSV or Excel)<br><input type="file" id="file" accept=".csv,.xlsx,.xls"></label>
-  <button id="sample">Load sample data</button><span id="src" style="color:var(--mute)"></span>
+  <button id="sample">Load sample data</button><button id="template">Download sample file</button><span id="src" style="color:var(--mute)"></span>
 </div>
 <div class="box">
   <div class="row">
+    <label>Table numbers<br><select id="mode"><option value="auto">Auto assign</option><option value="keep">Keep numbers from file</option></select></label>
+    <label>Table size (feet)<br><select id="tsize"><option value="4">2 × 5 (4 tables per 20 ft block)</option><option value="5">2 × 4 (5 tables per 20 ft block)</option></select></label>
+  </div>
+  <div class="row" style="margin-top:12px">
     <label>Max capacity<input type="number" id="capacity" value="4.5" step="0.5" min="1" max="10"></label>
     <label>Trays per group<input type="number" id="traysPerGroup" value="9" min="1" max="20"></label>
+    <label>Trays per table<input type="number" id="tpt" value="2" min="1" max="20"></label>
     <label>Size threshold (in)<input type="number" id="threshold" value="15" min="1" max="100"></label>
     <label>Small weight<input type="number" id="small" value="1" step="0.25" min="0.1"></label>
     <label>Medium weight<input type="number" id="medium" value="1.25" step="0.25" min="0.1"></label>
@@ -62,16 +67,36 @@ const tokenNum = s => { const d = str(s).match(/\d+/g); return d ? parseInt(d[d.
 const r2 = x => Math.round(x * 100) / 100;
 const nextGroup = g => { const m = /^(.*?)(\d+)$/.exec(g); return m ? m[1] + (+m[2] + 1) : g + '2'; };
 
+// One tray more than the tables hold uses the joined tables' spare space (9th tray, 2x5 ft)
+const tableNo = (n, c) => { const t = Math.floor((n - 1) / c.tpt) + 1; return t > c.tables && n <= c.tables * c.tpt + 1 ? c.tables : t; };
+
 function process_(input, c) {
   const rows = input.map(r => ({ ...r }));
-  const grouped = new Map();
-  rows.forEach((r, i) => {
-    const t = str(r['Table No']);
-    const g = t.includes('-') ? t.split('-')[0].trim() : '';
-    if (g) { if (!grouped.has(g)) grouped.set(g, []); grouped.get(g).push({ i, row: r, group: g }); }
-  });
-  const groups = [...grouped.keys()].sort(natCmp);
-  const items = groups.flatMap(g => grouped.get(g));
+  const series = [];
+  if (c.auto) {
+    const by = new Map();
+    rows.forEach((r, i) => {
+      const L = str(r['Token No']).charAt(0).toUpperCase();
+      if (!/\p{L}/u.test(L)) return;
+      if (!by.has(L)) by.set(L, []);
+      by.get(L).push({ i, row: r, group: L + '1' });
+    });
+    for (const L of [...by.keys()].sort())
+      series.push({ groups: [L + '1'], items: by.get(L).sort((x, y) => (tokenNum(x.row['Token No']) || 0) - (tokenNum(y.row['Token No']) || 0) || x.i - y.i) });
+  } else {
+    const grouped = new Map(), split = new Map();
+    rows.forEach((r, i) => {
+      const t = str(r['Table No']);
+      const g = t.includes('-') ? t.split('-')[0].trim() : '';
+      if (g) { if (!grouped.has(g)) grouped.set(g, []); grouped.get(g).push({ i, row: r, group: g }); }
+    });
+    for (const g of [...grouped.keys()].sort(natCmp)) {
+      const k = g.replace(/\d+$/, '');
+      if (!split.has(k)) split.set(k, []);
+      split.get(k).push(g);
+    }
+    for (const k of [...split.keys()].sort()) series.push({ groups: split.get(k), items: split.get(k).flatMap(g => grouped.get(g)) });
+  }
   const type = s => s < c.threshold ? 'small' : s === c.threshold ? 'medium' : 'large';
   const weight = s => c[type(s)];
   const rules = c.restricted.map(r => r.split('+'));
@@ -79,6 +104,7 @@ function process_(input, c) {
   const clash = (t, list) => { const all = [...list, t]; return rules.some(r => r.every(x => count(all, x) >= count(r, x))); };
   const assign = {}, taken = new Set(), ahead = new Set();
   const stats = { processed: 0, skipped: 0, overflows: [] };
+  for (const { groups, items } of series) {
   let tray = 1, used = 0, types = [], gi = 0, group = groups[0];
 
   items.forEach((item, idx) => {
@@ -121,12 +147,27 @@ function process_(input, c) {
     assign[item.i] = [item.group, group, `${group}-C${tray}`];
     used = r2(w); types = [t];
   });
+  }
+  stats.skipped += rows.length - Object.keys(assign).length;
+  if (c.auto) {
+    stats.overflows = [];
+    rows.forEach((r, i) => {
+      const a = assign[i] || ['', '', ''];
+      r['Table No'] = a[2] ? `${a[1]}-T${String(tableNo(+a[2].split('-C').pop(), c)).padStart(2, '0')}` : '';
+      if (assign[i]) assign[i] = [a[1], a[1], a[2]];
+    });
+  }
+  const placed = rows.map((r, i) => i).filter(i => assign[i] && assign[i][2]);
+  stats.tables = new Set(placed.map(i => str(rows[i]['Table No']))).size;
+  const seen = new Map();
+  for (const r of rows) { const k = str(r['Token No']).toUpperCase(); if (k) seen.set(k, (seen.get(k) || 0) + 1); }
+  stats.duplicates = [...seen].filter(([, n]) => n > 1).map(([k]) => k);
 
   const trays = new Map();
   rows.forEach((r, i) => {
     const a = assign[i];
     if (!a || !a[2]) return;
-    if (!trays.has(a[2])) trays.set(a[2], { group: a[1], items: [] });
+    if (!trays.has(a[2])) trays.set(a[2], { group: a[1], table: c.auto ? r['Table No'] : '', items: [] });
     const s = parseSize(r['Size']);
     trays.get(a[2]).items.push({ from: a[0] !== a[1] ? a[0] : '', token: str(r['Token No']), size: str(r['Size']), type: type(s), weight: weight(s), ahead: ahead.has(i) });
   });
@@ -137,7 +178,7 @@ function process_(input, c) {
       seen.push(it.type);
     }
   }
-  return { assign, ahead, stats, trays };
+  return { assign, ahead, stats, trays, rows };
 }
 
 
@@ -146,13 +187,13 @@ const solid = c => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' +
 const box = style => { const e = { style, color: { argb: 'FF000000' } }; return { left: e, right: e, top: e, bottom: e }; };
 const middle = { horizontal: 'center', vertical: 'middle' };
 
-function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows) {
+function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows, auto) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Tray Assignments', { views: [{ state: 'frozen', ySplit: 1 }] });
   const skip = ['Table No', 'Token Group', 'Table Group'];
-  const rename = { 'Updated Table Group': 'Table', 'Tray Assignment': 'Tray' };
-  const cols = [...headers, 'Table Group', 'Updated Table Group', 'Tray Assignment']
-    .filter(k => !skip.includes(k)).map(k => ({ key: k, title: rename[k] || k, width: (rename[k] || k).length }));
+  const rename = { 'Tray Assignment': 'Tray' };
+  const cols = [...headers.filter(k => !skip.includes(k)), 'Table No', 'Tray Assignment']
+    .map(k => ({ key: k, title: rename[k] || k, width: (rename[k] || k).length }));
   const groups = new Map();
   rows.forEach((r, i) => {
     const a = res.assign[i];
@@ -164,9 +205,18 @@ function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows) {
   // Table groups are blocks, two across (1 2 / 3 4), four to a printed page
   const across = 2, perPage = 2, rowHeight = 15, blockWidth = cols.length + 1;
   let serial = 1, top = 1, tallest = 0, pageStart = 1, maxPage = 1, used = 0;
-  names.forEach((name, g) => {
-    const data = groups.get(name).sort((x, y) => x.tray < y.tray ? -1 : x.tray > y.tray ? 1 : 0);
-    const blockRow = Math.floor(g / across), blockCol = g % across, offset = blockCol * blockWidth;
+  const pages = [];
+  let letter = null;
+  for (const n of names) {
+    const l = n.replace(/\d+$/, '');
+    if (l !== letter || pages[pages.length - 1].length === across * perPage) { pages.push([]); letter = l; }
+    pages[pages.length - 1].push(n);
+  }
+  const blocks = pages.flatMap((page, p) => page.map((name, slot) => ({ name, p, slot })));
+  const num = t => +t.split('-C')[1] || 0;
+  blocks.forEach(({ name, p, slot }, g) => {
+    const data = groups.get(name).sort((x, y) => num(x.tray) - num(y.tray) || (auto ? (tokenNum(x.row['Token No']) || 0) - (tokenNum(y.row['Token No']) || 0) : 0));
+    const blockCol = slot % across, offset = blockCol * blockWidth;
     cols.forEach((c, n) => Object.assign(ws.getCell(top, offset + n + 1), { value: c.title, fill: solid('4A90E2'),
       font: { bold: true, color: { argb: 'FFFFFFFF' }, size: 11, name: 'Calibri' }, alignment: middle, border: box('thin') }));
     const shade = new Map();
@@ -187,13 +237,13 @@ function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows) {
       serial++;
     });
     tallest = Math.max(tallest, data.length + 1);
-    const last = g === names.length - 1;
-    if (blockCol === across - 1 || last) {
+    const lastOnPage = slot === pages[p].length - 1;
+    if (blockCol === across - 1 || lastOnPage) {
       const bottom = top + tallest - 1;
       used = bottom;
-      if (last || (blockRow + 1) % perPage === 0) {
+      if (lastOnPage) {
         maxPage = Math.max(maxPage, bottom - pageStart + 1);
-        if (!last) { ws.getRow(bottom).addPageBreak(); pageStart = top = bottom + 1; }
+        if (g < blocks.length - 1) { ws.getRow(bottom).addPageBreak(); pageStart = top = bottom + 1; }
       } else top = bottom + 1 + blankRows;
       tallest = 0;
     }
@@ -230,7 +280,7 @@ function buildLabelBook(ExcelJS, rows, res) {
   return wb;
 }
 
-const SAMPLE = "Sr No,Token No,Table No,Size,Token Group\n1,T001,A1-T01,09\",Group1\n2,T002,A1-T01,09\",Group1\n3,T003,A1-T01,13\",Group1\n4,T004,A1-T01,07\",Group1\n5,T005,A1-T01,11\",Group1\n6,T006,A1-T02,11\",Group1\n7,T007,A1-T02,07\",Group1\n8,T008,A1-T02,11\",Group1\n9,T009,A1-T02,07\",Group1\n10,T010,A1-T02,11\",Group1\n11,T011,A1-T03,07\",Group1\n12,T012,A1-T03,09\",Group1\n13,T013,A1-T03,11\",Group1\n14,T014,A1-T03,15\",Group1\n15,T015,A1-T03,09\",Group1\n16,T016,A1-T04,09\",Group1\n17,T017,A1-T04,13\",Group1\n18,T018,A1-T04,19\",Group1\n19,T019,A1-T04,13\",Group1\n20,T020,A1-T04,11\",Group1\n21,T021,A1-T05,21\",Group1\n22,T022,A1-T05,07\",Group1\n23,T023,A1-T05,17\",Group1\n24,T024,A1-T05,09\",Group1\n25,T025,A1-T05,09\",Group1\n26,T026,A2-T01,09\",Group2\n27,T027,A2-T01,09\",Group2\n28,T028,A2-T01,15\",Group2\n29,T029,A2-T01,09\",Group2\n30,T030,A2-T01,13\",Group2\n31,T031,A2-T02,13\",Group2\n32,T032,A2-T02,11\",Group2\n33,T033,A2-T02,13\",Group2\n34,T034,A2-T02,07\",Group2\n35,T035,A2-T02,07\",Group2\n36,T036,A2-T03,09\",Group2\n37,T037,A2-T03,13\",Group2\n38,T038,A2-T03,11\",Group2\n39,T039,A2-T03,09\",Group2\n40,T040,A2-T03,13\",Group2\n41,T041,A2-T04,11\",Group2\n42,T042,A2-T04,09\",Group2\n43,T043,A2-T04,15\",Group2\n44,T044,A2-T04,13\",Group2\n45,T045,A2-T04,09\",Group2\n46,T046,A2-T05,13\",Group2\n47,T047,A2-T05,11\",Group2\n48,T048,A2-T05,17\",Group2\n49,T049,A2-T05,15\",Group2\n50,T050,A2-T05,09\",Group2\n51,T051,A3-T01,21\",Group3\n52,T052,A3-T01,09\",Group3\n53,T053,A3-T01,11\",Group3\n54,T054,A3-T01,15\",Group3\n55,T055,A3-T01,09\",Group3\n56,T056,A3-T02,11\",Group3\n57,T057,A3-T02,07\",Group3\n58,T058,A3-T02,13\",Group3\n59,T059,A3-T02,15\",Group3\n60,T060,A3-T02,13\",Group3\n61,T061,A3-T03,17\",Group3\n62,T062,A3-T03,09\",Group3\n63,T063,A3-T03,13\",Group3\n64,T064,A3-T03,13\",Group3\n65,T065,A3-T03,13\",Group3\n66,T066,A3-T04,11\",Group3\n67,T067,A3-T04,17\",Group3\n68,T068,A3-T04,19\",Group3\n69,T069,A3-T04,11\",Group3\n70,T070,A3-T04,13\",Group3\n71,T071,A3-T05,07\",Group3\n72,T072,A3-T05,13\",Group3\n73,T073,A3-T05,13\",Group3\n74,T074,A3-T05,21\",Group3\n75,T075,A3-T05,15\",Group3\n";
+const SAMPLE = "Token No,Size\nA001,11\"\nA002,13\"\nA003,19\"\nA004,11\"\nA005,11\"\nA006,13\"\nA007,09\"\nA008,11\"\nA009,13\"\nA010,15\"\nA011,09\"\nA012,09\"\nA013,09\"\nA014,15\"\nA015,13\"\nA016,07\"\nA017,21\"\nA018,21\"\nA019,13\"\nA020,13\"\nA021,09\"\nA022,07\"\nA023,11\"\nA024,07\"\nA025,09\"\nA026,09\"\nA027,07\"\nA028,11\"\nA029,11\"\nA030,17\"\nA031,11\"\nA032,13\"\nA033,11\"\nA034,13\"\nA035,11\"\nA036,09\"\nA037,21\"\nA038,21\"\nA039,17\"\nA040,13\"\nA041,09\"\nA042,09\"\nA043,09\"\nA044,07\"\nA045,15\"\nA046,11\"\nA047,17\"\nA048,11\"\nA049,19\"\nA050,17\"\nA051,07\"\nA052,09\"\nA053,17\"\nA054,11\"\nA055,21\"\nA056,11\"\nA057,07\"\nA058,13\"\nA059,15\"\nA060,09\"\nA061,09\"\nA062,09\"\nA063,21\"\nA064,15\"\nA065,09\"\nA066,09\"\nA067,09\"\nA068,07\"\nA069,15\"\nA070,09\"\nA071,13\"\nA072,11\"\nA073,09\"\nA074,15\"\nA075,09\"\nB001,13\"\nB002,09\"\nB003,11\"\nB004,09\"\nB005,09\"\nB006,21\"\nB007,15\"\nB008,09\"\nB009,17\"\nB010,09\"\nB011,11\"\nB012,17\"\nB013,13\"\nB014,09\"\nB015,21\"\nB016,09\"\nB017,09\"\nB018,15\"\nB019,09\"\nB020,09\"\n";
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const T = ['small','medium','large'];
@@ -246,18 +296,23 @@ function render() {
     el.textContent = el.dataset.p.split('+').map(t => `${t[0].toUpperCase()+t.slice(1)} (${$(t).value})`).join(' + ');
   if (!rows) return;
   const c = {};
-  for (const id of ['capacity','traysPerGroup','threshold','small','medium','large','window']) {
+  for (const id of ['capacity','traysPerGroup','threshold','small','medium','large','window','tpt']) {
     const el = $(id); c[id] = +el.value;
     if (el.value === '' || el.validity.rangeUnderflow || el.validity.rangeOverflow) { $('out').innerHTML = '<p class="bad">Check the settings: a value is empty or out of range.</p>'; return; }
   }
   c.lookahead = $('lookahead').checked; c.extraSmall = $('extraSmall').checked;
   c.restricted = [...document.querySelectorAll('#pairs input:checked, #triples input:checked')].map(e => e.value);
+  c.auto = $('mode').value === 'auto'; c.tables = +$('tsize').value; $('tpt').disabled = $('tsize').disabled = !c.auto;
+  const need = c.auto ? ['Token No','Size'] : ['Token No','Table No','Size'];
+  const missing = need.filter(x => !headers.includes(x));
+  if (missing.length) { $('out').innerHTML = `<p class="bad">Missing column: ${missing.join(', ')}</p>`; return; }
   let res;
   try { res = process_(rows, c); } catch (e) { $('out').innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
   const { trays, stats, ahead } = res;
-  if (trays.size) { last = { res, threshold: c.threshold, blank: Math.min(10, Math.max(0, +$('blankRows').value || 0)) }; $('export').hidden = false; }
+  if (trays.size) { last = { res, auto: c.auto, threshold: c.threshold, blank: Math.min(10, Math.max(0, +$('blankRows').value || 0)) }; $('export').hidden = false; }
   const names = [...trays.keys()].sort((a, b) => natCmp(trays.get(a).group, trays.get(b).group) || a.split('-C').pop() - b.split('-C').pop());
-  let h = `<div class="box"><b>${trays.size} trays</b> · ${stats.processed} items placed · ${stats.skipped} skipped · ${stats.overflows.length} overflow notices<br><span class="ok">✓ Checked every tray: no restricted combination.</span></div>`;
+  const tooLong = c.auto && c.traysPerGroup > c.tables * c.tpt + 1;
+  let h = (tooLong ? `<p class="bad">${c.traysPerGroup} trays need more than ${c.tables} tables: the block will be longer than 20 ft.</p>` : '') + `<div class="box"><b>${trays.size} trays</b> · <b>${stats.tables} tables</b> · <b>${new Set([...trays.values()].map(t => t.group)).size} blocks</b> · ${stats.processed} items placed · ${stats.skipped} skipped · ${stats.overflows.length} overflow notices<br><span class="ok">✓ Checked every tray: no restricted combination.</span>${stats.duplicates.length ? `<br><span class="bad">Duplicate token numbers: ${esc(stats.duplicates.slice(0, 20).join(', '))}</span>` : ''}</div>`;
   const all = [...new Set(names.map(n => trays.get(n).group))];
   const want = all.includes($('group').value) ? $('group').value : '';
   $('group').innerHTML = '<option value="">All groups</option>' + all.map(x => `<option value="${esc(x)}">${esc(x)} (${names.filter(n => trays.get(n).group === x).length} trays)</option>`).join('');
@@ -266,16 +321,16 @@ function render() {
   for (const n of names) {
     const t = trays.get(n);
     if (want && t.group !== want) continue;
-    if (t.group !== g) { if (g !== null) h += '</div>'; g = t.group; h += `<h2>Table group ${esc(g)}</h2><div class="trays">`; }
+    if (t.group !== g) { if (g !== null) h += '</div>'; g = t.group; h += `<h2>Block ${esc(g)}</h2><div class="trays">`; }
     const load = r2(t.items.reduce((s, i) => s + i.weight, 0));
-    h += `<div class="tray"><b>${esc(n)} <span>${load} / ${c.capacity}</span></b>` + t.items.map(i => `<div>${i.ahead?'⚡ ':''}${esc(i.token)} <span>${esc(i.size)} · ${i.weight}${i.from?' · from '+esc(i.from):''}</span></div>`).join('') + '</div>';
+    h += `<div class="tray"><b>${esc(n)}${t.table ? ' · ' + esc(t.table) : ''} <span>${load} / ${c.capacity}</span></b>` + t.items.map(i => `<div>${i.ahead?'⚡ ':''}${esc(i.token)} <span>${esc(i.size)} · ${i.weight}${i.from?' · from '+esc(i.from):''}</span></div>`).join('') + '</div>';
   }
-  $('out').innerHTML = trays.size ? h + '</div><p style="margin-top:12px">⚡ = pulled forward by look-ahead</p>' : '<p class="bad">No items placed. The file needs columns named Token No, Table No (like A1-T01) and Size.</p>';
+  $('out').innerHTML = trays.size ? h + '</div><p style="margin-top:12px">⚡ = pulled forward by look-ahead</p>' : '<p class="bad">No items placed. Token numbers must start with a letter, such as A001.</p>';
 }
 function load(wb, label) {
   const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', blankrows: false });
   const head = (data.shift() || []).map(x => String(x).trim());
-  const missing = ['Token No','Table No','Size'].filter(x => !head.includes(x));
+  const missing = ['Token No','Size'].filter(x => !head.includes(x));
   if (missing.length) { rows = null; $('src').textContent = ''; $('out').innerHTML = `<p class="bad">Missing column: ${missing.join(', ')}</p>`; return; }
   while (head.length && !head[head.length - 1]) head.pop();
   headers = head; fileName = label;
@@ -291,6 +346,17 @@ $('file').onchange = async e => {
   } catch (err) { $('out').innerHTML = `<p class="bad">Could not read the file: ${esc(err.message)}</p>`; }
 };
 $('group').onchange = render;
+$('mode').onchange = render;
+$('tsize').onchange = render;
+$('template').onclick = async () => {
+  if (!downloads) { $('src').textContent = 'Downloads are not available in this view.'; return; }
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Upload');
+  const lines = SAMPLE.trim().split('\n').map(l => l.split(','));
+  lines.forEach((l, i) => { ws.getCell(i + 1, 1).value = l[0]; ws.getCell(i + 1, 2).value = i ? parseInt(l[1], 10) : l[1]; });
+  ws.getColumn(1).width = 14;
+  try { await downloads.save({ filename: 'upload_sample.xlsx', data: await wb.xlsx.writeBuffer() }); }
+  catch (e) { $('src').textContent = e.code === 'declined' ? 'Download cancelled.' : 'Could not download: ' + e.message; }
+};
 
 async function save(build, suffix) {
   if (!last) return;
@@ -307,7 +373,7 @@ async function save(build, suffix) {
   }
   buttons.forEach(b => b.disabled = false);
 }
-$('dlTrays').onclick = () => save(() => buildTrayBook(ExcelJS, headers, rows, last.res, last.threshold, last.blank), '_with_trays');
+$('dlTrays').onclick = () => save(() => buildTrayBook(ExcelJS, headers, last.res.rows, last.res, last.threshold, last.blank, last.auto), '_with_trays');
 $('dlLabels').onclick = () => save(() => buildLabelBook(ExcelJS, rows, last.res), '_labels');
 // Standalone file: the browser saves the download itself
 downloads = { save: async ({ filename, data }) => {
