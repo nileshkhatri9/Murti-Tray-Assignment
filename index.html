@@ -40,6 +40,7 @@ label{font-size:13px;color:var(--mute)}select{margin-top:3px;padding:6px;min-wid
   </div>
   <h2>2 murtis never in the same tray</h2><div class="row" id="pairs"></div>
   <h2>3 murtis never in the same tray</h2><div class="row" id="triples"></div>
+  <h2>4 murtis never in the same tray</h2><div class="row" id="quads"></div>
   <h2>Options</h2>
   <div class="row">
     <label class="chk"><input type="checkbox" id="lookahead" checked> Look-ahead</label>
@@ -284,10 +285,11 @@ const SAMPLE = "Token No,Size\nA001,11\"\nA002,13\"\nA003,19\"\nA004,11\"\nA005,
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const T = ['small','medium','large'];
-const PAIRS = T.flatMap((a, i) => T.slice(i).map(b => a+'+'+b)).concat(T.flatMap((a, i) => T.slice(i).flatMap((b, j) => T.slice(i+j).map(d => a+'+'+b+'+'+d))));
-const DEFAULTS = ["medium+large", "large+large", "small+medium+medium", "small+medium+large", "small+large+large", "medium+medium+medium", "medium+medium+large", "medium+large+large", "large+large+large"];
+const combos = (n, from = 0) => n ? T.slice(from).flatMap((t, i) => combos(n - 1, from + i).map(rest => [t, ...rest])) : [[]];
+const PAIRS = [2, 3, 4].flatMap(n => combos(n).map(c => c.join('+')));
+const DEFAULTS = ["medium+large", "large+large", "small+medium+medium", "small+medium+large", "small+large+large", "medium+medium+medium", "medium+medium+large", "medium+large+large", "large+large+large", "medium+medium", "small+small+small+large", "small+small+medium+medium", "small+small+medium+large", "small+small+large+large", "small+medium+medium+medium", "small+medium+medium+large", "small+medium+large+large", "small+large+large+large", "medium+medium+medium+medium", "medium+medium+medium+large", "medium+medium+large+large", "medium+large+large+large", "large+large+large+large"];
 let rows = null, headers = [], fileName = '', last = null, downloads = null;
-for (const [id, n] of [['pairs', 2], ['triples', 3]])
+for (const [id, n] of [['pairs', 2], ['triples', 3], ['quads', 4]])
   $(id).innerHTML = PAIRS.filter(p => p.split('+').length === n).map(p => `<label class="chk"><input type="checkbox" value="${p}" ${DEFAULTS.includes(p)?'checked':''}> <span data-p="${p}"></span></label>`).join('');
 
 function render() {
@@ -301,7 +303,7 @@ function render() {
     if (el.value === '' || el.validity.rangeUnderflow || el.validity.rangeOverflow) { $('out').innerHTML = '<p class="bad">Check the settings: a value is empty or out of range.</p>'; return; }
   }
   c.lookahead = $('lookahead').checked; c.extraSmall = $('extraSmall').checked;
-  c.restricted = [...document.querySelectorAll('#pairs input:checked, #triples input:checked')].map(e => e.value);
+  c.restricted = [...document.querySelectorAll('#pairs input:checked, #triples input:checked, #quads input:checked')].map(e => e.value);
   c.auto = $('mode').value === 'auto'; c.tables = +$('tsize').value; $('tpt').disabled = $('tsize').disabled = !c.auto;
   const need = c.auto ? ['Token No','Size'] : ['Token No','Table No','Size'];
   const missing = need.filter(x => !headers.includes(x));
