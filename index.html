@@ -29,7 +29,7 @@ summary{cursor:pointer;color:var(--acc)}
 #fields input,#fields textarea{box-sizing:border-box;width:100%;margin-top:3px;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
 #fields input[type=color]{height:36px;padding:2px}
 </style></head><body>
-<h1>Murti tray assignment</h1>
+<h1>Murti tray assignment test</h1>
 <p>Same assignment rules as your Python app. Your file is read in this browser only.</p>
 <div class="box row">
   <label>File (CSV or Excel)<br><input type="file" id="file" accept=".csv,.xlsx,.xls"></label>
@@ -37,7 +37,7 @@ summary{cursor:pointer;color:var(--acc)}
 </div>
 <div class="tabs" role="tablist"><button id="btn-trays" role="tab" aria-selected="true">Tray assignment</button><button id="btn-map" role="tab" aria-selected="false">Hall layout</button></div>
 <div id="tab-trays">
-<div class="box">
+<details class="box" id="trayBox"><summary>Edit assignment settings</summary>
   <div class="row">
     <label>Table numbers<br><select id="mode"><option value="auto">Auto assign</option><option value="keep">Keep numbers from file</option></select></label>
     <label>Table size (feet)<br><select id="tsize"><option value="4">2 × 5 (4 tables per 20 ft block)</option><option value="5">2 × 4 (5 tables per 20 ft block)</option></select></label>
@@ -61,7 +61,7 @@ summary{cursor:pointer;color:var(--acc)}
     <label>Blank rows between groups<input type="number" id="blankRows" value="2" min="0" max="10"></label>
     <label class="chk"><input type="checkbox" id="extraSmall" checked> One extra small murti</label>
   </div>
-</div>
+</details>
 <div class="row" id="pick" hidden><label>Table group<br><select id="group"></select></label></div>
 <div class="row" id="export" hidden style="margin:12px 0">
   <button id="dlTrays">Download Excel (tray assignments)</button>
@@ -312,7 +312,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 const T = ['small','medium','large'];
 const combos = (n, from = 0) => n ? T.slice(from).flatMap((t, i) => combos(n - 1, from + i).map(rest => [t, ...rest])) : [[]];
 const PAIRS = [2, 3, 4].flatMap(n => combos(n).map(c => c.join('+')));
-const DEFAULTS = ["medium+large", "large+large", "small+medium+medium", "small+medium+large", "small+large+large", "medium+medium+medium", "medium+medium+large", "medium+large+large", "large+large+large", "medium+medium", "small+small+small+large", "small+small+medium+medium", "small+small+medium+large", "small+small+large+large", "small+medium+medium+medium", "small+medium+medium+large", "small+medium+large+large", "small+large+large+large", "medium+medium+medium+medium", "medium+medium+medium+large", "medium+medium+large+large", "medium+large+large+large", "large+large+large+large"];
+const DEFAULTS = ["medium+large", "large+large", "small+medium+medium", "small+medium+large", "small+large+large", "medium+medium+medium", "medium+medium+large", "medium+large+large", "large+large+large", "medium+medium", "small+small+medium+medium", "small+small+medium+large", "small+small+large+large", "small+medium+medium+medium", "small+medium+medium+large", "small+medium+large+large", "small+large+large+large", "medium+medium+medium+medium", "medium+medium+medium+large", "medium+medium+large+large", "medium+large+large+large", "large+large+large+large"];
 let rows = null, headers = [], fileName = '', last = null, downloads = null;
 for (const [id, n] of [['pairs', 2], ['triples', 3], ['quads', 4]])
   $(id).innerHTML = PAIRS.filter(p => p.split('+').length === n).map(p => `<label class="chk"><input type="checkbox" value="${p}" ${DEFAULTS.includes(p)?'checked':''}> <span data-p="${p}"></span></label>`).join('');
