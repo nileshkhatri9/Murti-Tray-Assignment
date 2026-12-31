@@ -17,6 +17,17 @@ label{font-size:13px;color:var(--mute)}select{margin-top:3px;padding:6px;min-wid
 .tray b{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:5px;margin-bottom:5px}
 .tray span{color:var(--mute);font-weight:400;font-size:13px}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
+[hidden]{display:none!important}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:4px 0 12px}
+.tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--mute)}
+.tabs button[aria-selected=true]{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
+#preview{position:fixed;inset:0;background:rgba(0,0,0,.8);overflow:auto;padding:16px;z-index:10;text-align:center}
+#preview img{display:block;width:100%;max-width:1100px;margin:0 auto 16px;background:#fff}
+#preview button{background:var(--card);margin-bottom:12px}
+summary{cursor:pointer;color:var(--acc)}
+#fields label{display:flex;flex-direction:column;justify-content:flex-end;width:230px}#fields br{display:none}
+#fields input,#fields textarea{box-sizing:border-box;width:100%;margin-top:3px;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+#fields input[type=color]{height:36px;padding:2px}
 </style></head><body>
 <h1>Murti tray assignment test</h1>
 <p>Same assignment rules as your Python app. Your file is read in this browser only.</p>
@@ -24,6 +35,8 @@ label{font-size:13px;color:var(--mute)}select{margin-top:3px;padding:6px;min-wid
   <label>File (CSV or Excel)<br><input type="file" id="file" accept=".csv,.xlsx,.xls"></label>
   <button id="sample">Load sample data</button><button id="template">Download sample file</button><span id="src" style="color:var(--mute)"></span>
 </div>
+<div class="tabs" role="tablist"><button id="btn-trays" role="tab" aria-selected="true">Tray assignment</button><button id="btn-map" role="tab" aria-selected="false">Hall layout</button></div>
+<div id="tab-trays">
 <div class="box">
   <div class="row">
     <label>Table numbers<br><select id="mode"><option value="auto">Auto assign</option><option value="keep">Keep numbers from file</option></select></label>
@@ -56,6 +69,18 @@ label{font-size:13px;color:var(--mute)}select{margin-top:3px;padding:6px;min-wid
   <span id="msg" style="color:var(--mute)"></span>
 </div>
 <div id="out"><p>Load a file or the sample data to see the trays.</p></div>
+</div>
+<div id="tab-map" hidden>
+<details class="box" id="layoutBox"><summary>Edit layout fields</summary>
+  <div class="row" id="fields" style="margin-top:10px"></div>
+  <p style="margin:10px 0 0"><button id="fieldsReset">Reset to default layout</button></p></details>
+<div id="mapWrap" hidden>
+  <div class="row" style="margin-bottom:10px"><button id="mapPreview">Preview</button><button id="mapDl">Download PDF</button><span id="mapMsg" style="color:var(--mute)"></span></div>
+  
+  <div id="map" style="overflow-x:auto;margin-top:8px"></div></div>
+<p id="mapEmpty">Load a file or the sample data to see the hall layout.</p>
+</div>
+<div id="preview" hidden><button id="previewClose">Close preview</button><div id="previewPages"></div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <script>
@@ -292,8 +317,79 @@ let rows = null, headers = [], fileName = '', last = null, downloads = null;
 for (const [id, n] of [['pairs', 2], ['triples', 3], ['quads', 4]])
   $(id).innerHTML = PAIRS.filter(p => p.split('+').length === n).map(p => `<label class="chk"><input type="checkbox" value="${p}" ${DEFAULTS.includes(p)?'checked':''}> <span data-p="${p}"></span></label>`).join('');
 
+// Hall map (layout of Keymap_2025.pdf). Display only: reads the tray result, changes nothing.
+function mapData(trays, o) {
+  const per = o.per, minLanes = o.minLanes;
+  const letters = new Map();
+  for (const [name, t] of [...trays].sort(([a, x], [b, y]) => natCmp(x.group, y.group) || a.split('-C').pop() - b.split('-C').pop())) {
+    const k = t.group.replace(/\d+$/, '');
+    if (!letters.has(k)) letters.set(k, []);
+    letters.get(k).push(t.items.map(i => i.token));
+  }
+  const series = [...letters.values()].map(list => Array.from({ length: Math.ceil(list.length / per) }, (_, i) => list.slice(i * per, (i + 1) * per).flat()));
+  // Boxes per lane grows only when the lanes cannot hold every box
+  let wide = o.wide;
+  while (series.reduce((n, s) => n + Math.ceil(s.length / wide), 0) > Math.max(minLanes, series.length)) wide++;
+  const lanes = [];
+  for (const s of series) for (let i = 0; i < s.length; i += wide) lanes.push(Array.from({ length: wide }, (_, j) => s[i + j] || []));
+  while (lanes.length < minLanes) lanes.push(Array.from({ length: wide }, () => []));
+  return lanes;
+}
+function mapBoxes(lanes) {
+  const boxes = lanes.flatMap((slots, lane) => slots.map((tokens, at) => ({ lane, at, tokens: [...tokens].sort(natCmp) })));
+  // Printed ranges never overlap; a token that look-ahead moved one box earlier is listed separately
+  const moved = [], used = boxes.filter(x => x.tokens.length);
+  used.forEach((x, i) => {
+    const next = used[i + 1], same = next && natKey(next.tokens[0])[0] === natKey(x.tokens[0])[0];
+    const inside = same ? x.tokens.filter(t => natCmp(t, next.tokens[0]) < 0) : x.tokens;
+    x.from = inside[0]; x.to = inside[inside.length - 1];
+    if (same) for (const t of x.tokens) if (natCmp(t, next.tokens[0]) > 0) moved.push({ token: t, box: x });
+  });
+  return { boxes, moved };
+}
+function drawMap(trays, o = defaultFields()) {
+  const lanes = mapData(trays, o), { boxes, moved } = mapBoxes(lanes), step = 810 / lanes[0].length;
+  const extra = Math.max(0, lanes.length - 4) * 90, H = 760 + extra;
+  const rect = (x, y, w, h, fill, o = '') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="#333" ${o}/>`;
+  const text = (x, y, s, size = 14, o = '') => `<text x="${x}" y="${y}" font-size="${size}" text-anchor="middle" dominant-baseline="middle" ${o}>${esc(s)}</text>`;
+  const block = (x, y, value, gap, size, attr) => { const l = String(value).split('\n'); return l.map((w, i) => text(x, y + (i - (l.length - 1) / 2) * gap, w, size, typeof attr === 'function' ? attr(i) : attr)).join(''); };
+  const arrow = (x, y, deg) => `<path d="M0 -13H38V-24L68 0 38 24V13H0Z" fill="#5b9bd5" transform="translate(${x} ${y}) rotate(${deg})"/>`;
+  const colours = [1, 2, 3, 4].map(n => { const c = o['colour' + n], [r, g, bl] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); return [c, r * 0.299 + g * 0.587 + bl * 0.114 < 150 ? '#fff' : '#111']; });
+  let s = rect(0, 0, 1180, H, '#fff', 'style="stroke:none"');
+  s += rect(70, 120, 1010, 520 + extra, 'none');
+  s += rect(70, 150, 48, 490 + extra, '#ededed') + text(94, 395 + extra / 2, o.stage, 22, 'font-weight="700" transform="rotate(-90 94 ' + (395 + extra / 2) + ')"');
+  s += rect(128, 195, 46, 380 + extra, '#c9ddf0') + text(151, 385 + extra / 2, o.big, 15, 'font-weight="700" transform="rotate(-90 151 ' + (385 + extra / 2) + ')"');
+  s += rect(195, 120, 810, 56, '#c9ddf0') + text(600, 148, o.domeTop, 17, 'font-weight="700"');
+  s += rect(195, 584 + extra, 810, 56, '#fbe5d6') + text(600, 612 + extra, o.domeBottom, 17, 'font-weight="700"');
+  for (const x of [330, 640]) s += arrow(x, 40, 90) + arrow(x, 724 + extra, -90);
+  s += text(485, 82, o.entryTop, 17, 'font-weight="700"') + text(485, 685 + extra, o.entryBottom, 17, 'font-weight="700"');
+  s += rect(1005, 120, 75, 68, '#c5e0b4') + block(1042, 156, o.packLarge, 17, 13, i => i ? '' : 'font-weight="700"');
+  s += rect(895, 68, 100, 46, '#ededed') + block(945, 92, o.door, 18, 15, 'font-weight="700"');
+  s += '<path d="M860 176V55Q860 30 885 30H915" fill="none" stroke="#9dc3e6" stroke-width="22"/><path d="M915 8L950 30 915 52Z" fill="#9dc3e6"/>';
+  s += rect(955, 10, 200, 46, '#c5e0b4') + block(1055, 34, o.packSmall, 18, 13, i => i ? '' : 'font-weight="700"');
+  for (const [y, name] of [[200, o.gateTop], [446 + extra, o.gateBottom]])
+    s += rect(1035, y, 45, 120, '#ededed') + text(1057, y + 60, name, 14, `font-weight="700" transform="rotate(-90 1057 ${y + 60})"`) + arrow(1090, y + 60, 0);
+  s += rect(1090, 325 + extra / 2, 82, 118, '#fff') + block(1131, 383 + extra / 2, o.registered, 20, 14, 'fill="#c00000" font-weight="700"');
+  const top = lane => 195 + (Math.max(4, lanes.length) - 1 - lane) * 90;
+  const names = o.laneNames.split(',').map(x => x.trim());
+  lanes.forEach((_, lane) => {
+    const y = top(lane) + 10;
+    s += `<path d="M220 ${y}H520M660 ${y}H960M230 ${y - 4}L220 ${y}l10 4M950 ${y - 4}l10 4-10 4" fill="none" stroke="#4472c4" stroke-width="1.5"/>` + text(590, y, `${o.laneWord} ${names[lane] || String.fromCharCode(65 + lane)}`.trim(), 18);
+  });
+  for (const b of boxes) {
+    const x = 195 + b.at * step, y = top(b.lane) + 26, w = step - 8, font = Math.min(13, w * 0.17), mid = x + w / 2, [fill, ink] = colours[b.lane % 4];
+    if (!b.tokens.length) { s += rect(x, y, w, 42, 'none', 'stroke-dasharray="4 3" style="stroke:#bbb"'); continue; }
+    const o = `fill="${ink}" font-weight="700"`;
+    s += rect(x, y, w, 42, fill) + text(mid, y + 13, `${b.from} →`, font, o) + text(mid, y + 31, b.to, font, o);
+  }
+  const byBox = new Map();
+  for (const m of moved) byBox.set(m.box, [...(byBox.get(m.box) || []), m.token]);
+  const note = moved.length ? `<p>Look-ahead moved ${moved.length} tokens one box earlier:<br>${[...byBox].map(([b, t]) => `Box ${esc(b.from)} → ${esc(b.to)} also holds ${esc(t.join(', '))}`).join('<br>')}</p>` : '';
+  const grown = lanes[0].length > o.wide ? `<p class="bad">${o.wide} boxes per lane cannot hold every tray, so ${lanes[0].length} per lane are shown.</p>` : '';
+  return { grown, svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 ${H}" width="100%" font-family="Arial,sans-serif" fill="#111" role="img" aria-label="Hall layout with token ranges">${s}</svg>`, note, boxes, moved };
+}
 function render() {
-  last = null; $('export').hidden = true; $('msg').textContent = '';
+  last = null; $('mapWrap').hidden = true; $('mapEmpty').hidden = false; $('export').hidden = true; $('msg').textContent = '';
   for (const el of document.querySelectorAll('[data-p]'))
     el.textContent = el.dataset.p.split('+').map(t => `${t[0].toUpperCase()+t.slice(1)} (${$(t).value})`).join(' + ');
   if (!rows) return;
@@ -327,6 +423,7 @@ function render() {
     const load = r2(t.items.reduce((s, i) => s + i.weight, 0));
     h += `<div class="tray"><b>${esc(n)}${t.table ? ' · ' + esc(t.table) : ''} <span>${load} / ${c.capacity}</span></b>` + t.items.map(i => `<div>${i.ahead?'⚡ ':''}${esc(i.token)} <span>${esc(i.size)} · ${i.weight}${i.from?' · from '+esc(i.from):''}</span></div>`).join('') + '</div>';
   }
+  if (trays.size) { const m = drawMap(trays, readFields()); mapNow = m; $('map').innerHTML = `${m.grown}<div style="min-width:760px">${m.svg}</div>${m.note}`; $('mapWrap').hidden = false; $('mapEmpty').hidden = true; }
   $('out').innerHTML = trays.size ? h + '</div><p style="margin-top:12px">⚡ = pulled forward by look-ahead</p>' : '<p class="bad">No items placed. Token numbers must start with a letter, such as A001.</p>';
 }
 function load(wb, label) {
@@ -348,6 +445,115 @@ $('file').onchange = async e => {
   } catch (err) { $('out').innerHTML = `<p class="bad">Could not read the file: ${esc(err.message)}</p>`; }
 };
 $('group').onchange = render;
+// Every editable field of the hall layout: [key, label, default, type]
+const FIELDS = [
+  ['minLanes', 'Lanes', 4, 'number', 1, 12], ['wide', 'Boxes per lane', 9, 'number', 1, 30], ['per', 'Trays per box', 18, 'number', 1, 200],
+  ['laneNames', 'Lane names, bottom to top (comma separated)', 'A, B, C, D'], ['laneWord', 'Lane heading word', 'LANE'],
+  ['colour1', 'Lane 1 colour', '#ff5050', 'color'], ['colour2', 'Lane 2 colour', '#dae3f3', 'color'], ['colour3', 'Lane 3 colour', '#fbe5d6', 'color'], ['colour4', 'Lane 4 colour', '#7030a0', 'color'],
+  ['stage', 'Stage', 'STAGE'], ['big', 'Big murti area', 'BIG SWAMI MURTI (23 inch and above)'],
+  ['domeTop', 'Top seating area', 'SIDE DOME - MAHATMA SEATING AREA'], ['domeBottom', 'Bottom seating area', 'SIDE DOME - MAHATMA SEATING AREA'],
+  ['entryTop', 'Top entry', 'Entry for other Mahatmas'], ['entryBottom', 'Bottom entry', 'Entry for other Mahatmas'],
+  ['gateTop', 'Upper exit gate', 'EXIT GATE 6'], ['gateBottom', 'Lower exit gate', 'EXIT GATE 5'],
+  ['door', 'Exit door', 'Exit\nDoor 7', 'lines'], ['packSmall', 'Packing outside hall', 'Packing 7" to 13" inch\nVUC Bhaio', 'lines'],
+  ['packLarge', 'Packing inside hall', 'Packing\n15" to 21"\ninch', 'lines'], ['registered', 'Registered entry', 'Entry for\nMahatmas\nwho\nregistered\nMurti', 'lines']
+];
+const STORE = 'murtiHallLayout';
+function buildFields() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) {}
+  $('fields').innerHTML = FIELDS.map(([k, label, , type, min, max]) => `<label>${esc(label)}<br>${type === 'lines' ? `<textarea id="f-${k}" rows="3"></textarea>` : `<input id="f-${k}" type="${type || 'text'}"${type === 'number' ? ` min="${min}" max="${max}"` : ''}>`}</label>`).join('');
+  for (const [k, , d] of FIELDS) $('f-' + k).value = saved[k] ?? d;
+}
+function readFields() {
+  const f = {};
+  for (const [k, , d, type, min, max] of FIELDS) {
+    const v = $('f-' + k).value;
+    f[k] = type === 'number' ? Math.min(max, Math.max(min, Math.floor(+v) || d)) : v;
+  }
+  return f;
+}
+const defaultFields = () => Object.fromEntries(FIELDS.map(([k, , d]) => [k, d]));
+buildFields();
+$('fields').onchange = () => { try { localStorage.setItem(STORE, JSON.stringify(readFields())); } catch (e) {} render(); };
+$('fieldsReset').onclick = () => { try { localStorage.removeItem(STORE); } catch (e) {} buildFields(); render(); };
+// Hall layout preview and PDF: the preview shows the same pages that go into the file
+let mapNow = null;
+async function mapPages() {
+  const { svg, moved } = mapNow;
+  const [, vw, vh] = /viewBox="0 0 (\d+) (\d+)"/.exec(svg);
+  const img = new Image();
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('width="100%"', `width="${vw}" height="${vh}"`));
+  await img.decode();
+  const W = 2526, H = 1785, M = 60, pages = [];
+  const page = () => {
+    const c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#111'; pages.push(c); return g;
+  };
+  let g = page();
+  const k = Math.min((W - 2 * M) / vw, (H - 2 * M) / vh);
+  g.drawImage(img, (W - vw * k) / 2, (H - vh * k) / 2, vw * k, vh * k);
+  if (moved.length) {
+    const by = new Map();
+    for (const m of moved) by.set(m.box, [...(by.get(m.box) || []), m.token]);
+    let y = H;
+    const line = (s, bold) => {
+      if (y > H - M) { g = page(); y = M + 40; g.font = 'bold 44px Arial'; g.fillText('Tokens moved one box earlier by look-ahead', M, y); y += 80; }
+      g.font = `${bold ? 'bold ' : ''}36px Arial`; g.fillText(s, M, y); y += 52;
+    };
+    for (const [b, tokens] of by) {
+      line(`Box ${b.from} → ${b.to} also holds:`, true);
+      g.font = '36px Arial';
+      let row = '';
+      for (const t of tokens) {
+        if (row && g.measureText(row + ', ' + t).width > W - 2 * M) { line(row); row = t; } else row = row ? row + ', ' + t : t;
+      }
+      line(row);
+    }
+  }
+  return pages;
+}
+// Smallest valid PDF: one A4 landscape page per JPEG
+function pdfFrom(pages) {
+  const enc = new TextEncoder(), parts = [], at = [];
+  let size = 0;
+  const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); size += b.length; };
+  const obj = (n, body, stream) => { at[n] = size; put(`${n} 0 obj\n${body}\n`); if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); } put('endobj\n'); };
+  put('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>`);
+  pages.forEach((c, i) => {
+    const n = 3 + i * 3, jpg = Uint8Array.from(atob(c.toDataURL('image/jpeg', 0.92).split(',')[1]), ch => ch.charCodeAt(0));
+    const draw = 'q 842 0 0 595 0 0 cm /Im Do Q';
+    obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /XObject << /Im ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`);
+    obj(n + 1, `<< /Length ${draw.length} >>`, draw);
+    obj(n + 2, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>`, jpg);
+  });
+  const xref = size, count = 3 + pages.length * 3;
+  put(`xref\n0 ${count}\n0000000000 65535 f \n` + Array.from({ length: count - 1 }, (_, i) => `${String(at[i + 1]).padStart(10, '0')} 00000 n \n`).join(''));
+  put(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  const out = new Uint8Array(size);
+  let p = 0; for (const b of parts) { out.set(b, p); p += b.length; }
+  return out;
+}
+function showTab(name) {
+  for (const t of ['trays', 'map']) { $('tab-' + t).hidden = t !== name; $('btn-' + t).setAttribute('aria-selected', t === name); }
+}
+$('btn-trays').onclick = () => showTab('trays');
+$('btn-map').onclick = () => showTab('map');
+$('mapPreview').onclick = async () => {
+  try {
+    $('previewPages').replaceChildren(...(await mapPages()).map(c => Object.assign(new Image(), { src: c.toDataURL('image/jpeg', 0.92), alt: 'Hall layout page' })));
+    $('preview').hidden = false;
+  } catch (e) { $('mapMsg').textContent = 'Could not build the preview: ' + e.message; }
+};
+$('previewClose').onclick = () => $('preview').hidden = true;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('preview').hidden = true; });
+$('mapDl').onclick = async () => {
+  if (!downloads) return;
+  $('mapMsg').textContent = 'Preparing PDF…';
+  try { await downloads.save({ filename: 'hall_layout.pdf', data: pdfFrom(await mapPages()) }); $('mapMsg').textContent = ''; }
+  catch (e) { $('mapMsg').textContent = e.code === 'declined' ? 'Download cancelled.' : 'Could not download: ' + e.message; }
+};
 $('mode').onchange = render;
 $('tsize').onchange = render;
 $('template').onclick = async () => {
@@ -379,7 +585,7 @@ $('dlTrays').onclick = () => save(() => buildTrayBook(ExcelJS, headers, last.res
 $('dlLabels').onclick = () => save(() => buildLabelBook(ExcelJS, rows, last.res), '_labels');
 // Standalone file: the browser saves the download itself
 downloads = { save: async ({ filename, data }) => {
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  const url = URL.createObjectURL(new Blob([data], { type: filename.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   const a = Object.assign(document.createElement('a'), { href: url, download: filename });
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
