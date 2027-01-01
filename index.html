@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Murti tray assignment</title>
-<meta name="claude:search" content="A test bench for assigning murtis to trays by size. Upload a CSV or Excel file or load sample data, set weights and restricted combinations, and see each tray.">
+<meta name="claude:search" content="A tool for assigning murtis to trays by size. Upload a CSV or Excel file or load sample data, set weights and restricted combinations, and see each tray.">
 <style>
 :root{color-scheme:light dark}
 :root{--bg:#faf9f6;--card:#fff;--ink:#222;--mute:#6b6b6b;--line:#d8d5cc;--acc:#9a4d12;--ok:#1d6b3a;--bad:#b3261e}
@@ -66,6 +66,7 @@ summary{cursor:pointer;color:var(--acc)}
 <div class="row" id="export" hidden style="margin:12px 0">
   <button id="dlTrays">Download Excel (tray assignments)</button>
   <button id="dlLabels">Download labels (printable)</button>
+  <button id="dlLabelsPdf">Download labels (PDF)</button>
   <span id="msg" style="color:var(--mute)"></span>
 </div>
 <div id="out"><p>Load a file or the sample data to see the trays.</p></div>
@@ -287,12 +288,45 @@ function buildTrayBook(ExcelJS, headers, rows, res, threshold, blankRows, auto) 
   return wb;
 }
 
-function buildLabelBook(ExcelJS, rows, res) {
+function labelRanges(rows, res) {
   const order = rows.map((r, i) => ({ token: str(r['Token No']), group: (res.assign[i] || [])[1] || '', tray: (res.assign[i] || [])[2] || '' }))
     .filter(x => x.group && x.token)
     .sort((x, y) => natCmp(x.group, y.group) || (x.tray < y.tray ? -1 : x.tray > y.tray ? 1 : 0));
   const ranges = new Map();
   for (const x of order) { if (!ranges.has(x.group)) ranges.set(x.group, [x.token, x.token]); ranges.get(x.group)[1] = x.token; }
+  return ranges;
+}
+// Labels as one PDF, same design as the Excel labels: A4 landscape, one page per block,
+// "first - last" in bold Times 185 pt, wrapped and centred
+function labelPdf(ranges) {
+  const caps = [722,667,722,722,667,611,778,778,389,500,778,667,944,722,778,611,778,722,556,667,722,722,1000,722,722,667];
+  const width = s => [...s].reduce((n, ch) => n + (/\d/.test(ch) ? 500 : ch === ' ' ? 250 : ch === '-' ? 333 : caps[ch.charCodeAt(0) - 65] || 600), 0) / 1000;
+  const pages = [...ranges.values()].map(([first, last]) => {
+    const lines = [];
+    for (const word of `${first} - ${last}`.split(' ')) {
+      const joined = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (lines.length && width(joined) * 185 <= 800) lines[lines.length - 1] = joined; else lines.push(word);
+    }
+    // Only a very long token makes the text smaller than 185 pt
+    const size = Math.min(185, 800 / Math.max(...lines.map(width)), 560 / (lines.length * 1.15));
+    const pitch = size * 1.15, top = (595 + lines.length * pitch) / 2;
+    return lines.map((s, i) => `BT /F ${size.toFixed(2)} Tf ${((842 - width(s) * size) / 2).toFixed(2)} ${(top - i * pitch - size * 0.9).toFixed(2)} Td (${s.replace(/[^\x20-\x7e]/g, '?').replace(/[\\()]/g, '\\$&')}) Tj ET`).join('\n');
+  });
+  let out = '%PDF-1.4\n';
+  const at = [], obj = (n, body) => { at[n] = out.length; out += `${n} 0 obj\n${body}\nendobj\n`; };
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] >>`);
+  obj(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>');
+  pages.forEach((draw, i) => {
+    obj(4 + i * 2, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`);
+    obj(5 + i * 2, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+  });
+  const xref = out.length, count = 4 + pages.length * 2;
+  out += `xref\n0 ${count}\n0000000000 65535 f \n` + at.slice(1).map(x => `${String(x).padStart(10, '0')} 00000 n \n`).join('') + `trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new TextEncoder().encode(out);
+}
+function buildLabelBook(ExcelJS, rows, res) {
+  const ranges = labelRanges(rows, res);
   const wb = new ExcelJS.Workbook();
   for (const [group, [first, last]] of ranges) {
     const ws = wb.addWorksheet(group, { pageSetup: { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 1,
@@ -566,14 +600,15 @@ $('template').onclick = async () => {
   catch (e) { $('src').textContent = e.code === 'declined' ? 'Download cancelled.' : 'Could not download: ' + e.message; }
 };
 
-async function save(build, suffix) {
+async function save(build, suffix, ext = '.xlsx') {
   if (!last) return;
-  const buttons = [$('dlTrays'), $('dlLabels')];
+  const buttons = [$('dlTrays'), $('dlLabels'), $('dlLabelsPdf')];
   buttons.forEach(b => b.disabled = true);
   $('msg').textContent = 'Preparing file…';
   try {
-    const data = await build().xlsx.writeBuffer();
-    const filename = fileName.replace(/\.(csv|xlsx|xls)$/i, '') + suffix + '.xlsx';
+    const made = build();
+    const data = made.xlsx ? await made.xlsx.writeBuffer() : made;
+    const filename = fileName.replace(/\.(csv|xlsx|xls)$/i, '') + suffix + ext;
     await downloads.save({ filename, data });
     $('msg').textContent = 'Saved ' + filename;
   } catch (e) {
@@ -583,6 +618,7 @@ async function save(build, suffix) {
 }
 $('dlTrays').onclick = () => save(() => buildTrayBook(ExcelJS, headers, last.res.rows, last.res, last.threshold, last.blank, last.auto), '_with_trays');
 $('dlLabels').onclick = () => save(() => buildLabelBook(ExcelJS, rows, last.res), '_labels');
+$('dlLabelsPdf').onclick = () => save(() => labelPdf(labelRanges(rows, last.res)), '_labels', '.pdf');
 // Standalone file: the browser saves the download itself
 downloads = { save: async ({ filename, data }) => {
   const url = URL.createObjectURL(new Blob([data], { type: filename.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
