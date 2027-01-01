@@ -28,7 +28,7 @@ td input,td select{width:76px}
 <div class="card noprint"><h2>1. Murti data</h2>
 <div class="row"><label>Excel or CSV file (needs Token and Size columns)<input type="file" id="file" accept=".xlsx,.xls,.csv"></label>
 <label>Event name<input id="ev" value="Murti layout"></label></div>
-<details style="margin-top:8px"><summary>Or type / paste: "token,size" per line, or "size=count" such as 23=11</summary><textarea id="data"></textarea><button id="apply">Use this list</button></details>
+<details style="margin-top:8px"><summary>Or type / paste: "token,size" per line, or "size=count" such as 23=11</summary><textarea id="data"></textarea><button id="apply">Use this list</button> <button id="sizes2">Save size-wise list</button></details>
 </div>
 
 <div class="card noprint"><h2>2. Trays and tas by size</h2>
@@ -49,7 +49,7 @@ td input,td select{width:76px}
 <div id="msg" class="noprint"></div>
 <div class="wide" id="plan"></div></div>
 
-<div class="card"><h2>Summary</h2><div class="wide" id="sum"></div></div>
+<div class="card"><h2>Summary</h2><div class="row noprint" style="margin-bottom:8px"><button class="p" id="sizes">Save size-wise list</button></div><div class="wide" id="sum"></div></div>
 <div class="card"><h2>Row-wise placement (left to right, facing the stage side of the drawing)</h2><div class="wide" id="list"></div></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -69,6 +69,8 @@ const num=(k,m)=>Math.max(m,Number(S.p[k])||m);
 function items(){const seen={};return S.data.split(/\n/).flatMap(l=>{const m=l.match(/^\s*(\d+)\s*"?\s*=\s*(\d+)\s*$/);return m?Array.from({length:Math.min(+m[2],500)},(_,i)=>m[1]+"-"+String(i+1).padStart(2,"0")+","+m[1]):[l]}).map(l=>l.split(/[,\t;]/)).map(a=>({id:(a[0]||"").trim(),s:parseInt(a[1],10)})).filter(x=>x.id&&x.s>0).map(x=>{const k=seen[x.id]=(seen[x.id]||0)+1;if(k>1)x.id+=" ("+k+")";return x})}
 const cls=s=>S.cls.findIndex(c=>s>=c.lo&&s<=c.hi);
 const W=s=>{const i=cls(s);return i<0?24:Math.max(6,Number(S.cls[i].d)||24)};
+/* front-to-back size on the pat; blank means square, a tas is round */
+const HT=s=>{const c=S.cls[cls(s)];return!c||c.t==="tas"?W(s):Math.max(6,Number(c.h)||W(s))};
 function hall(){const H=num("hall",12)*12,L=num("patL",1)*12,walk=new Set(nums(S.p.walk)),n=Math.max(1,Math.floor(H/L+1e-6));
  const blocks=[];for(let i=0;i<n;i++){if(walk.has(i+1))continue;const a=i*L,b=a+L,last=blocks[blocks.length-1];if(last&&last[1]===a)last[1]=b;else blocks.push([a,b])}
  return{H:n*L,L,n,walk,blocks,D:num("patD",1)*12}}
@@ -128,8 +130,8 @@ function svg(){
  const bad=clashes(all);
  all.forEach(q=>{const g=cls(q.s),c=g<0?{t:"tray"}:S.cls[g],col=g<0?"#ddd":COL[g%COL.length],cx=q.x+q.w/2,cy=ys[q.r]+D/2;
   const st=sel===q.id?'stroke="#000" stroke-width="5"':bad.has(q.id)?'stroke="#d00000" stroke-width="4" stroke-dasharray="6 3"':'stroke="#222" stroke-width="1.2"';
-  o+=`<g class="it" data-id="${esc(q.id)}">`+(c.t==="tas"?`<circle cx="${cx}" cy="${cy}" r="${q.w/2}" fill="${col}" ${st}/>`:`<rect x="${q.x}" y="${cy-q.w/2}" width="${q.w}" height="${q.w}" fill="${col}" ${st}/>`)
-  +T(cx,cy-1,q.id,Math.min(11,q.w/3.6))+T(cx,cy+12,q.s+'"',Math.min(12,q.w/3),"#1f2430",700)+`</g>`});
+  o+=`<g class="it" data-id="${esc(q.id)}">`+(c.t==="tas"?`<circle cx="${cx}" cy="${cy}" r="${q.w/2}" fill="${col}" ${st}/>`:`<rect x="${q.x}" y="${cy-HT(q.s)/2}" width="${q.w}" height="${HT(q.s)}" fill="${col}" ${st}/>`)
+  +T(cx,cy-1,q.id,Math.min(11,q.w/3.6,HT(q.s)/2.5))+T(cx,cy+Math.min(12,HT(q.s)*.4),q.s+'"',Math.min(12,q.w/3,HT(q.s)/2.2),"#1f2430",700)+`</g>`});
  const y=G.H-30;for(let k=0;k<h.n;k++)o+=`<rect x="${k*h.L}" y="${y}" width="${h.L}" height="22" fill="#fff" stroke="#222"/>`+T((k+.5)*h.L,y+17,num("patL",1)+"'",16,"#9b2c1f");
  o+=T(h.H/2,y+38,"Total width "+h.H/12+" ft",18,"#9b2c1f",700);
  /* side scale: every gap and row depth, like the width blocks at the bottom */
@@ -141,7 +143,8 @@ function svg(){
 function clashes(all){const bad=new Set(),h=hall();all.forEach((a,i)=>{if(!h.blocks.some(([s,e])=>a.x>=s-.5&&a.x+a.w<=e+.5))bad.add(a.id);const t=cam(h,a.r);if(t&&a.x<t.x+t.w-.5&&t.x<a.x+a.w-.5)bad.add(a.id);
  all.slice(i+1).forEach(b=>{if(a.r===b.r&&a.x<b.x+b.w-.5&&b.x<a.x+a.w-.5){bad.add(a.id);bad.add(b.id)}})});return bad}
 const table=(head,rows,foot)=>`<table><tr>${head.map(x=>`<th>${x}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(x=>`<td>${esc(x)}</td>`).join("")}</tr>`).join("")}${foot?`<tr class="tot">${foot.map(x=>`<td>${esc(x)}</td>`).join("")}</tr>`:""}</table>`;
-const holder=c=>c.t==="tas"?c.d+'" tas':+(c.d/12).toFixed(2)+" × "+ +(c.d/12).toFixed(2)+" ft tray";
+const holder=c=>c.t==="tas"?c.d+'" tas':+(c.d/12).toFixed(2)+" × "+ +((c.h||c.d)/12).toFixed(2)+" ft tray";
+const deep=c=>Number(c.t==="tas"?c.d:c.h||c.d);
 function pats(r){const h=hall();let n=0;for(let k=0;k<h.n;k++)if(!h.walk.has(k+1)&&r.some(q=>q.x<(k+1)*h.L-.5&&q.x+q.w>k*h.L+.5))n++;return n}
 function summary(){
  const all=list(),it=items(),sizes=[...new Set(it.map(x=>x.s))].sort((a,b)=>a-b);
@@ -154,17 +157,17 @@ function summary(){
  const m=[...warn];const miss=it.filter(x=>!S.pos?.[x.id]).length;if(miss)m.push(miss+" murti not placed.");
  const bp=brokenPats(all);if(bp)m.push(bp+" pat hold more murtis than allowed or mix size groups.");
  const b=clashes(all).size;if(b)m.push(b+" murti (red dashed) overlap, or sit on a walkway or the camera table.");
- const D=hall().D;S.cls.forEach(c=>{if(c.d>D&&it.some(x=>S.cls[cls(x.s)]===c))m.push(`${holder(c)} overhangs the pat by ${(c.d-D)/2}" on each side.`)});
+ const D=hall().D;S.cls.forEach(c=>{if(deep(c)>D&&it.some(x=>S.cls[cls(x.s)]===c))m.push(`${holder(c)} overhangs the pat by ${(deep(c)-D)/2}" on each side.`)});
  const u=it.filter(x=>cls(x.s)<0).length;if(u)m.push(u+" murti match no size group (grey, 2 ft used). Add a group.");
  $("msg").textContent=m.join("\n")}
 const onTable=()=>{const h=hall();return list().some(q=>{const t=cam(h,q.r);return t&&q.x<t.x+t.w-.5&&t.x<q.x+q.w-.5})};
 function draw(){let note="";if(S.pos&&onTable()){arrange();note="Re-arranged to keep the camera table area clear.\n"}const s=svg();$("plan").innerHTML=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${s.vb}" style="width:${$("zoom").value}%;min-width:${640*$("zoom").value/100}px">${s.o}</svg>`;
  $("title").textContent=S.ev;$("undo").disabled=!hist.length;summary();if(note)$("msg").textContent=note+$("msg").textContent;store()}
 function forms(){$("ev").value=S.ev;$("data").value=S.data;
- $("cls").innerHTML=`<tr><th>Group</th><th>From size (in)</th><th>To size (in)</th><th>Holder</th><th>Holder width / diameter (in)</th><th>Murtis per pat</th><th></th></tr>`+S.cls.map((c,i)=>`<tr>`+["n","lo","hi"].map(k=>`<td><input id="c${i}${k}" data-i="${i}" data-k="${k}" type="${k==="n"?"text":"number"}" value="${esc(c[k])}"></td>`).join("")+`<td><select id="c${i}t" data-i="${i}" data-k="t"><option value="tray">Tray</option><option value="tas"${c.t==="tas"?" selected":""}>Tas (round)</option></select></td><td><input id="c${i}d" data-i="${i}" data-k="d" type="number" value="${esc(c.d)}"></td><td><input id="c${i}per" data-i="${i}" data-k="per" type="number" min="1" value="${esc(c.per??"")}"></td><td><button data-del="${i}">Remove</button></td></tr>`).join("");
+ $("cls").innerHTML=`<tr><th>Group</th><th>From size (in)</th><th>To size (in)</th><th>Holder</th><th>Holder width / diameter (in)</th><th>Holder height, front to back (in)</th><th>Murtis per pat</th><th></th></tr>`+S.cls.map((c,i)=>`<tr>`+["n","lo","hi"].map(k=>`<td><input id="c${i}${k}" data-i="${i}" data-k="${k}" type="${k==="n"?"text":"number"}" value="${esc(c[k])}"></td>`).join("")+`<td><select id="c${i}t" data-i="${i}" data-k="t"><option value="tray">Tray</option><option value="tas"${c.t==="tas"?" selected":""}>Tas (round)</option></select></td><td><input id="c${i}d" data-i="${i}" data-k="d" type="number" value="${esc(c.d)}"></td><td><input id="c${i}h" data-i="${i}" data-k="h" type="number" min="0" value="${esc(c.t==="tas"?c.d:c.h??"")}" placeholder="${esc(c.d)}"${c.t==="tas"?" disabled":""}></td><td><input id="c${i}per" data-i="${i}" data-k="per" type="number" min="1" value="${esc(c.per??"")}"></td><td><button data-del="${i}">Remove</button></td></tr>`).join("");
  $("params").innerHTML=P.map(([k,l])=>`<label>${l}<input id="p_${k}" data-p="${k}" ${k==="walk"||k==="gaps"||k==="perRow"?"":'type="number" min="0" step="any"'} value="${esc(S.p[k])}" size="9"></label>`).join("")
  +`<label>Rows<select id="mix"><option value="1">Fill every row fully</option><option value="0"${S.mix?"":" selected"}>New row for each group</option></select></label><label>Aisles<select id="realsel"><option value="0">Shortened</option><option value="1"${$("real")?.checked?" selected":""}>Drawn to scale</option></select></label><input type="checkbox" id="real" hidden${$("real")?.checked?" checked":""}>`}
-function change(fn,re=true){push();fn();sel=null;if(re)arrange();forms();draw()}
+function change(fn,re=true){push();fn();sel=null;if(re)arrange();setTimeout(()=>{const f=document.activeElement?.id;forms();if(f)$(f)?.focus();draw()})}
 document.addEventListener("change",e=>{const t=e.target,d=t.dataset;
  if(d.k)change(()=>{S.cls[d.i][d.k]=d.k==="n"||d.k==="t"?t.value:Number(t.value)},d.k!=="n");
  else if(d.p)change(()=>{S.p[d.p]=t.value},!VIEW.includes(d.p));
@@ -180,7 +183,7 @@ async function readFile(f){try{
   if(s<0||t<0)throw new Error("The first row needs columns named Token and Size.");
   const out=rows.slice(1).map(r=>{const id=String(r[t]??"").replace(/"/g,"").split(" - ")[0].trim(),z=String(r[s]??"").match(/\d+/);return id&&z?id+","+z[0]:null}).filter(Boolean);
   if(!out.length)throw new Error("No rows with both a token and a size.");
-  change(()=>{S.data=out.join("\n")});const skip=rows.slice(1).filter(r=>r.join("")).length-out.length;if(skip)$("msg").textContent+=`\n${skip} rows skipped (no token or size).`
+  change(()=>{S.data=out.join("\n")});const skip=rows.slice(1).filter(r=>r.join("")).length-out.length;if(skip)setTimeout(()=>{$("msg").textContent+=`\n${skip} rows skipped (no token or size).`})
  }catch(err){$("msg").textContent=err.message}$("file").value=""}
 document.addEventListener("click",e=>{const d=e.target.dataset?.del;if(d!==undefined)change(()=>S.cls.splice(d,1))});
 $("apply").onclick=()=>change(()=>{S.data=$("data").value});
@@ -213,6 +216,12 @@ const fname=()=>S.ev.replace(/[^\p{L}\p{N} _-]/gu,"").trim()||"layout";
 $("save").onclick=()=>save(fname()+".json",new Blob([JSON.stringify(S)],{type:"application/json"}));
 $("csv").onclick=()=>{const q=v=>`"${String(v).replace(/"/g,'""').replace(/^([=+\-@])/,"'$1")}"`;const rows=list().sort((a,b)=>a.r-b.r||a.x-b.x);
  save(fname()+".csv",new Blob(["Token,Size,Group,Holder,Row,Position from left (ft)\n"+rows.map(o=>{const c=S.cls[cls(o.s)];return[o.id,o.s,c?.n??"",c?holder(c):"",o.r+1,(o.x/12).toFixed(2)].map(q).join(",")}).join("\n")],{type:"text/csv"}))};
+$("sizes").onclick=()=>{const it=items().sort((a,b)=>a.s-b.s||a.id.localeCompare(b.id,undefined,{numeric:true}));
+ const q=v=>`"${String(v).replace(/"/g,'""').replace(/^([=+\-@])/,"'$1")}"`;
+ const rows=[...new Set(it.map(x=>x.s))].map(z=>{const c=S.cls[cls(z)],l=it.filter(x=>x.s===z);return[z,l.length,c?.n??"",c?(c.t==="tas"?"Tas":"Tray"):"",c?c.d:"",c?deep(c):"",l.map(x=>x.id).join(", ")]});
+ save(fname()+" size-wise list.csv",new Blob(["\ufeff"+[["Size (in)","Murtis","Group","Holder","Holder width (in)","Holder height (in)","Tokens"],...rows,["Total",it.length,"","","","",""]].map(r=>r.map(q).join(",")).join("\n")],{type:"text/csv"}))};
+/* next to the data box: use what is typed there first, then save */
+$("sizes2").onclick=()=>{if($("data").value!==S.data)change(()=>{S.data=$("data").value});$("sizes").onclick()};
 $("png").onclick=()=>{const keep=sel;sel=null;const s=svg();sel=keep;const k=Math.min(3,4000/s.w),img=new Image();
  img.onload=()=>{const c=document.createElement("canvas");c.width=s.w*k;c.height=s.ht*k;c.getContext("2d").drawImage(img,0,0,c.width,c.height);c.toBlob(b=>save(fname()+".png",b))};
  img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${s.w}" height="${s.ht}" viewBox="${s.vb}">${s.o}</svg>`)};
